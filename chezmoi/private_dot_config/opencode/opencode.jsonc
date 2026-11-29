@@ -26,5 +26,6 @@
       "import-memory": "deny",
       "morning": "deny"
     }
-  }
+  },
+  "disabled_providers": ["opencode"]
 }
