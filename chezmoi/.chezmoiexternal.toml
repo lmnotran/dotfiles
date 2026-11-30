@@ -3,7 +3,7 @@
 # Takes only the skills the plugin ships: engineering/ and productivity/.
 # [a-z]* skips each folder's README.md, which would collide after
 # stripComponents. Don't add `exclude`: when both lists are set, chezmoi also
-# includes everything that matches neither.
+# includes everything that matches neither. Skip a skill in .chezmoiignore instead.
 [".agents/skills"]
     type = "archive"
     url = "https://github.com/mattpocock/skills/archive/refs/tags/v1.3.1.tar.gz"

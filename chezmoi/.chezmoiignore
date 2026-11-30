@@ -15,3 +15,7 @@ Library
 .config/systemd
 .local/bin/chamberctl
 {{- end }}
+
+{{- /* claude-config stows its own handoff and retro skills. Matt's copies from .chezmoiexternal.toml would replace its links. */}}
+.agents/skills/handoff
+.agents/skills/retro
