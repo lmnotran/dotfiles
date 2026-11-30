@@ -1,4 +1,6 @@
-Host github-personal
+{{- $userHost := printf "%s@%s" .chezmoi.username .chezmoi.hostname -}}
+{{- $isWork := or (hasPrefix "usmastra" .chezmoi.username) (has $userHost .work.knownUserHosts) -}}
+Host github-personal{{ if not $isWork }} github.com{{ end }}
     IdentityFile ~/.ssh/id_ed25519_personal
 
 Host desktop ryzen
