@@ -3,6 +3,9 @@
 Include {{ $colimaSshConfig }}
 {{ end }}
 
+# Machine-local hosts, kept out of this public repo
+Include ~/.ssh/config.local
+
 Include ~/.ssh/config.d/personal.conf
 Include ~/.ssh/config.d/work.conf
 
