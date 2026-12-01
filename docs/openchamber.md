@@ -37,6 +37,7 @@ Also, set `"shell": "/bin/bash"` in `~/.config/opencode/opencode.json`. See [Why
 | `openchamber startup status` | Shows whether the unit is installed and running, and whether lingering is on |
 | `systemctl --user restart openchamber.service` | Restarts it. Ends running agent sessions and OpenChamber terminals |
 | `journalctl --user -u openchamber.service -f` | Follows its logs |
+| `openchamber update` | Installs the newest version and restarts the service. Ends running sessions |
 | `openchamber startup disable` | Stops it and removes the unit |
 
 `openchamber startup enable` restarts the service too, so it also ends running sessions.
