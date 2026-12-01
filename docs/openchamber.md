@@ -1,49 +1,65 @@
 # OpenChamber service
 
 [OpenChamber](https://github.com/openchamber/openchamber) is the web UI for OpenCode.
-It runs as the systemd user service `openchamber.service` on `127.0.0.1:3000`.
-Systemd starts it at boot and restarts it when it exits. Control it with `chamberctl`.
+Each machine runs it as the systemd user service `openchamber.service`, which OpenChamber writes itself with `openchamber startup enable`.
+Systemd starts it at boot and restarts it when it exits.
 
-## Install
+## Set up a machine
+
+Install OpenChamber. It brings its own OpenCode server.
 
 ```sh
-./script/install-openchamber
+bun add -g @openchamber/web
 ```
 
-It needs Linux with systemd. Re-running it is safe: each step checks first and skips what's already done.
+Then start the service. Run these over SSH, not in an OpenChamber terminal, since `startup enable` restarts OpenChamber and closes its terminals:
 
-1. Checks for `bun`, `opencode`, `chezmoi`, `python3`, and `curl`. Lists missing tools and prints install commands for `bun` and `opencode`.
-2. Installs OpenChamber 1.x with `bun add -g @openchamber/web@1` if it isn't installed. See [Updating OpenChamber](#updating-openchamber) for why it's 1.x.
-3. Installs the unit and `chamberctl` from this repo with chezmoi, then reloads systemd.
-4. Sets `"shell": "/bin/bash"` in `~/.config/opencode/opencode.json`, or in `opencode.jsonc` when that's the only config. See [Why the bash tool uses bash](#why-the-bash-tool-uses-bash).
-5. Turns on lingering with `sudo loginctl enable-linger`, so the service starts at boot without a login.
-6. Saves the web UI password in `~/.config/openchamber/service.env`. It copies the one `openchamber serve` uses, or asks you for one.
-7. Starts the service with `chamberctl migrate`. It asks before stopping a running `openchamber serve`, since that ends its sessions and terminals. `--yes` skips the question.
-8. Checks that OpenChamber answers and that its OpenCode server started. OpenChamber keeps serving its page when OpenCode fails, so the page loading isn't enough.
+```sh
+OPENCHAMBER_UI_PASSWORD='<password>' openchamber startup enable --no-env-snapshot --port 3000
+sudo loginctl enable-linger "$USER"
+openchamber startup status
+```
 
-When you run it from an OpenChamber terminal, step 7 closes that terminal. The switch still finishes, because it runs in its own systemd unit. Reload the page after about 15 seconds.
+Without `--no-env-snapshot`, `startup enable` saves your shell's variables in `~/.config/openchamber/startup.env`, and every agent session inherits them.
+On bao, that saved a Claude Code session's variables and an ssh-agent socket that a reboot deletes.
+Agent sessions don't need the snapshot to get your `PATH`. OpenChamber reads it from your login shell when it starts OpenCode.
+
+- `OPENCHAMBER_UI_PASSWORD` protects the web UI. `oc-pin` logs in with it.
+- Lingering keeps the service running when you aren't logged in, and starts it at boot.
+- bao uses `--port 3100`, since another service already has 3000 there.
+
+Also, set `"shell": "/bin/bash"` in `~/.config/opencode/opencode.json`. See [Why the bash tool uses bash](#why-the-bash-tool-uses-bash).
 
 ## Control it
 
 | Command | What it does |
 |---|---|
-| `chamberctl status` | Shows whether it's running, its PID and recent log lines |
-| `chamberctl logs -f` | Follows the logs. They go to the journal, so `openchamber logs` doesn't show them |
-| `chamberctl restart` | Restarts it. Ends running agent sessions and OpenChamber terminals |
-| `chamberctl stop` / `start` | Stops or starts it |
-| `chamberctl enable` / `disable` | Turns starting at boot on or off |
+| `openchamber startup status` | Shows whether the unit is installed and running, and whether lingering is on |
+| `systemctl --user restart openchamber.service` | Restarts it. Ends running agent sessions and OpenChamber terminals |
+| `journalctl --user -u openchamber.service -f` | Follows its logs |
+| `openchamber startup disable` | Stops it and removes the unit |
 
-## Files
+`openchamber startup enable` restarts the service too, so it also ends running sessions.
 
-| Path | Comes from | Holds |
-|---|---|---|
-| `~/.config/systemd/user/openchamber.service` | [`chezmoi/private_dot_config/systemd/user/openchamber.service`](../chezmoi/private_dot_config/systemd/user/openchamber.service) | The unit |
-| `~/.local/bin/chamberctl` | [`chezmoi/dot_local/bin/executable_chamberctl`](../chezmoi/dot_local/bin/executable_chamberctl) | The control script |
-| `~/.config/openchamber/service.env` | The install script. Not in git | `OPENCHAMBER_UI_PASSWORD`, mode 600 |
-| `~/.config/opencode/opencode.json` | Not managed. The install script sets one key | `"shell": "/bin/bash"` |
-| `~/.config/opencode/plugins/agent-git-env.js` | [`chezmoi/private_dot_config/opencode/plugins/agent-git-env.js`](../chezmoi/private_dot_config/opencode/plugins/agent-git-env.js) | An OpenCode 2 plugin that turns off commit signing for the commands agents run, not terminals. OpenCode reloads it when the file changes |
+## Open it from your phone
 
-`opencode.json` stays out of chezmoi because OpenCode plugin installers rewrite it.
+The service only listens on `127.0.0.1`. To reach it from other devices on your tailnet, publish it with `tailscale serve`:
+
+```sh
+tailscale serve --bg --https=8443 http://127.0.0.1:3000
+```
+
+Tailscale saves this setting, so it outlives OpenChamber restarts. The address is `https://<machine>.<tailnet>.ts.net:8443`.
+If Tailscale says "Access denied", run `sudo tailscale set --operator=$USER` once.
+
+`openchamber tunnel` can do this too, but it keeps the phone's sign-in in memory.
+Every OpenChamber restart signs the phone out until you make a new connect link.
+
+## Gotchas
+
+- The unit points at node's real path, which for Homebrew includes the version. After a node upgrade, run `startup enable` again. Otherwise the service won't start once Homebrew removes the old version.
+- `openchamber stop` only stops it for 5 seconds before systemd starts it again. Use `systemctl --user stop openchamber.service`.
+- If `git push` or `gh` fails after a reboot, log in to the desktop to unlock the keyring. Then restart the service.
 
 ## Why the bash tool uses bash
 
@@ -56,44 +72,20 @@ commands that behave differently in zsh:
 | A glob with no matches | Aborts the command. |
 | A loop variable named `path` | Overwrites `PATH`. |
 
-The `shell` key in `opencode.json` switches only the bash tool. The unit leaves `SHELL` as zsh, because OpenChamber copies your login environment by running `$SHELL -lic env`. OpenChamber's terminal tabs still default to zsh.
+The `shell` key in `opencode.json` switches only the bash tool. Leave `SHELL` as zsh, because OpenChamber reads your login environment by running `$SHELL -lic`. OpenChamber's terminal tabs still default to zsh.
 
-## Updating OpenChamber
+## Move off the old service
 
-The [installer](../script/install-openchamber) uses OpenChamber 1.x.
-OpenChamber 2.x needs OpenCode 2.1 or newer.
-Without a compatible OpenCode version, the web UI runs but OpenCode doesn't.
+Until December 2026, this repo installed its own `openchamber.service`, a `chamberctl` script, and `~/.config/openchamber/service.env` for the UI password.
+chezmoi no longer manages them, so they stay on machines that have them, like allston-st.
 
-The update button installs the newest OpenChamber version. Update within 1.x instead:
-
-```sh
-bun add -g @openchamber/web@1 && chamberctl restart
-```
-
-That works from an OpenChamber terminal too: the restart finishes even though it closes the terminal.
-
-Use `chamberctl` rather than `openchamber update`. The latter starts an
-`openchamber serve` copy on the service's port. When systemd restarts the
-service, the two processes compete for that port.
-
-To move to OpenChamber 2.x, upgrade OpenCode to 2.1 or newer first.
-Then the update button can install updates and restart the systemd service.
-Keep the unit named `openchamber.service`, since the updater uses that name.
-
-## Gotchas
-
-- `openchamber stop` only stops it for 5 seconds before systemd starts it again. Use `chamberctl stop`. `openchamber restart` works.
-- `openchamber startup enable` and `disable` write or delete this same unit file. Use `chamberctl enable` and `disable`. If one of them ran, re-run the install script.
-- Agent sessions get `SSH_AUTH_SOCK` and the D-Bus session from your systemd user manager.
-- If `git push` or `gh` fails after a reboot, log in to the desktop to unlock the keyring. Then run `chamberctl restart`.
-- After pulling a change to the unit or `chamberctl`, re-run the install script. It tells you when the running service needs a `chamberctl restart`.
-
-## Go back to `openchamber serve`
-
-Run these over SSH, not in an OpenChamber terminal, since stopping the service closes those terminals:
+To switch one, run these over SSH, not in an OpenChamber terminal:
 
 ```sh
-chamberctl disable
-chamberctl stop
-openchamber serve --ui-password '<password>'
+set -a; . ~/.config/openchamber/service.env; set +a
+openchamber startup enable --no-env-snapshot --port 3000
+rm ~/.local/bin/chamberctl ~/.config/openchamber/service.env
+openchamber startup status
 ```
+
+The first line loads the UI password. `startup enable` writes over the old unit, which has the same name, and restarts OpenChamber. That ends running agent sessions.

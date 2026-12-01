@@ -10,12 +10,6 @@
 Library
 {{- end }}
 
-{{- /* The OpenChamber systemd user service and chamberctl only run on Linux. */ -}}
-{{- if eq .chezmoi.os "darwin" }}
-.config/systemd
-.local/bin/chamberctl
-{{- end }}
-
 {{- /* claude-config stows its own handoff and retro skills. Matt's copies from .chezmoiexternal.toml would replace its links. */}}
 .agents/skills/handoff
 .agents/skills/retro

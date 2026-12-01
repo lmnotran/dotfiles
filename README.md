@@ -152,16 +152,11 @@ to the matching GitHub account. Private keys stay on the machine.
 
 ## OpenChamber Service
 
-OpenChamber is the web UI for OpenCode. On allston-st, it runs as the systemd
-user service `openchamber.service`. Control it with `chamberctl`.
+OpenChamber is the web UI for OpenCode. Each machine runs it as a systemd user
+service, which OpenChamber sets up itself with `openchamber startup enable`.
 
-To install it on a Linux machine:
-
-```bash
-./script/install-openchamber
-```
-
-See [docs/openchamber.md](docs/openchamber.md) for what it installs, how to update OpenChamber, and gotchas.
+See [docs/openchamber.md](docs/openchamber.md) for setup, gotchas, and how to
+move a machine off the service this repo used to install.
 
 ## Other Scripts
 
@@ -212,7 +207,6 @@ Use a fresh report output directory for each generation and browse
 |--------|-------------|
 | `script/setup-keys` | Generate per-machine SSH/GPG keys and upload public keys to GitHub |
 | `script/load-secrets` | Load secrets from Bitwarden Secrets Manager |
-| `script/install-openchamber` | Install OpenChamber as the systemd user service `openchamber.service` |
 
 ## Devcontainer Setup
 
