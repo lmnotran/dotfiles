@@ -15,12 +15,19 @@
 	signingkey = {{ $signingKey }}
 {{-   end -}}
 {{- end }}
-{{- /* A repo cloned through the github-personal SSH alias is personal, so it commits with the personal
-       email even where [user] has the work one. The include comes after [user], so it wins. */}}
+{{- /* A repo cloned through the github-personal SSH alias, or with a plain git@github.com:lmnotran/ remote,
+       is personal, so it commits with the personal email even where [user] has the work one.
+       The include comes after [user], so it wins. */}}
 [includeIf "hasconfig:remote.*.url:github-personal:*/**"]
 	path = ~/.config/git/personal
 [includeIf "hasconfig:remote.*.url:git@github-personal:*/**"]
 	path = ~/.config/git/personal
+[includeIf "hasconfig:remote.*.url:git@github.com:lmnotran/**"]
+	path = ~/.config/git/personal
+{{- /* Personal remotes can stay git@github.com:lmnotran/REPO: git sends them through the github-personal
+       alias, and so the personal key, on every machine. */}}
+[url "git@github-personal:lmnotran/"]
+	insteadOf = git@github.com:lmnotran/
 [commit]
 	gpgsign = true
 [pull]
