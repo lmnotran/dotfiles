@@ -38,6 +38,20 @@ elif [[ -d /usr/local/Homebrew ]]; then
 fi
 test -e "${HOME}/.iterm2_shell_integration.zsh" && source "${HOME}/.iterm2_shell_integration.zsh" || true
 export PATH="/opt/homebrew/opt/grep/libexec/gnubin:$PATH"
+
+# Android: the SDK, and a JDK 21 for Gradle. The JDK is a tarball unpacked
+# next to the SDK if there is one, else whichever JDK 21 macOS knows about.
+if [[ -d "$HOME/Library/Android/sdk" ]]; then
+  export ANDROID_HOME="$HOME/Library/Android/sdk"
+  export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+  android_jdks=("$HOME"/Library/Android/jdk-21*/Contents/Home(N/))
+  if (( ${#android_jdks} )); then
+    export JAVA_HOME="${android_jdks[-1]}"
+  elif /usr/libexec/java_home -v 21 >/dev/null 2>&1; then
+    export JAVA_HOME="$(/usr/libexec/java_home -v 21)"
+  fi
+  unset android_jdks
+fi
 {{- end }}
 
 {{- if eq .chezmoi.hostname "lemon.whatbox.ca" }}
