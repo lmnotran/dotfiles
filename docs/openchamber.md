@@ -56,6 +56,26 @@ If Tailscale says "Access denied", run `sudo tailscale set --operator=$USER` onc
 `openchamber tunnel` can do this too, but it keeps the phone's sign-in in memory.
 Every OpenChamber restart signs the phone out until you make a new connect link.
 
+## Listen only on the Tailscale address
+
+allston-st doesn't listen on `127.0.0.1` at all. Instead it listens only on its Tailscale IPv4 address, so only tailnet devices can reach port 3000. Set that up over SSH with:
+
+```sh
+./script/openchamber-tailscale
+```
+
+It asks for the UI password unless `OPENCHAMBER_UI_PASSWORD` is set, and asks before restarting a running service. Then it runs:
+
+```sh
+openchamber startup enable --no-env-snapshot --port 3000 --host <tailscale-ip>
+tailscale serve --bg --https=443 http://<tailscale-ip>:3000
+```
+
+It checks that port 3000 is bound only to the Tailscale address, and stops the service if it isn't.
+Serve has to point at the Tailscale address too. A `127.0.0.1:3000` backend gets a 502, since nothing listens there.
+Changing Serve needs root unless you ran `sudo tailscale set --operator=$USER`. In a terminal, the script falls back to `sudo`. Otherwise it prints the command to run.
+Re-run the script if the Tailscale address changes.
+
 ## Gotchas
 
 - The unit points at node's real path, which for Homebrew includes the version. After a node upgrade, run `startup enable` again. Otherwise the service won't start once Homebrew removes the old version.

@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+#
+# Enable OpenChamber's native startup service, bound only to this machine's
+# Tailscale IPv4 address, and point Tailscale Serve's HTTPS proxy at it.
+#
+# Docs: docs/openchamber.md
+
+set -euo pipefail
+
+PORT=3000
+SERVE_HTTPS_PORT=443
+UNIT=openchamber.service
+
+die() {
+  printf 'openchamber-tailscale: %s\n' "$*" >&2
+  exit 1
+}
+
+for tool in openchamber tailscale systemctl ss awk; do
+  command -v "$tool" >/dev/null 2>&1 || die "required command not found: $tool"
+done
+
+[[ "$(uname -s)" == Linux ]] || die "the native service requires Linux with systemd"
+systemctl --user show-environment >/dev/null 2>&1 \
+  || die "can't reach your systemd user manager; run this from a login session"
+
+tailscale_ip="$(tailscale ip -4)" || die "couldn't get the Tailscale IPv4 address"
+[[ "$tailscale_ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] \
+  || die "expected one Tailscale IPv4 address, got: ${tailscale_ip:-none}"
+
+if [[ -z "${OPENCHAMBER_UI_PASSWORD:-}" ]]; then
+  [[ -r /dev/tty ]] || die "set OPENCHAMBER_UI_PASSWORD or run this in a terminal to enter one"
+  printf 'OpenChamber UI password: ' >/dev/tty
+  IFS= read -r -s OPENCHAMBER_UI_PASSWORD </dev/tty || die "couldn't read the UI password"
+  printf '\n' >/dev/tty
+fi
+[[ -n "$OPENCHAMBER_UI_PASSWORD" ]] || die "the UI password must not be empty"
+export OPENCHAMBER_UI_PASSWORD
+
+if systemctl --user is-active --quiet "$UNIT"; then
+  [[ -t 0 ]] || die "the service is running; run this in a terminal to confirm the restart"
+  read -r -p "Stopping $UNIT ends active OpenChamber sessions and terminals. Continue? [y/N] " answer || true
+  [[ "$answer" == [yY]* ]] || die "cancelled"
+  systemctl --user stop "$UNIT" || die "couldn't stop $UNIT"
+fi
+
+listeners="$(ss -H -ltn "sport = :$PORT" | awk '{print $4}')"
+[[ -z "$listeners" ]] \
+  || die "port $PORT is already in use ($listeners); stop that OpenChamber instance first"
+
+cd "$HOME"
+# --no-env-snapshot: agent sessions shouldn't inherit this shell's variables
+# (e.g. an ssh-agent socket that's gone after a reboot). See docs/openchamber.md.
+openchamber startup enable --no-env-snapshot --port "$PORT" --host "$tailscale_ip"
+
+systemctl --user is-active --quiet "$UNIT" \
+  || die "$UNIT didn't start; see: journalctl --user -u $UNIT"
+
+expected="${tailscale_ip}:${PORT}"
+bound=false
+for _ in {1..30}; do
+  listeners="$(ss -H -ltn "sport = :$PORT" | awk '{print $4}')"
+  [[ "$listeners" == "$expected" ]] && { bound=true; break; }
+  sleep 1
+done
+
+if [[ "$bound" != true ]]; then
+  systemctl --user stop "$UNIT" \
+    || die "listener wasn't $expected and the service couldn't be stopped; inspect it with ss -ltn"
+  die "expected only $expected, found ${listeners:-no listener}; stopped $UNIT"
+fi
+printf 'OpenChamber is listening only on %s. Open http://%s/\n' "$expected" "$expected"
+
+# Tailscale Serve's HTTPS proxy must target the Tailscale address too; a
+# 127.0.0.1 backend returns 502 now that nothing listens on loopback.
+# Changing Serve needs root unless this user is the Tailscale operator.
+serve_args=(serve --bg "--https=$SERVE_HTTPS_PORT" "http://$expected")
+if ! tailscale "${serve_args[@]}" >/dev/null 2>&1; then
+  if [[ -t 0 ]] && command -v sudo >/dev/null 2>&1; then
+    sudo tailscale "${serve_args[@]}" >/dev/null \
+      || die "couldn't point Tailscale Serve at http://$expected"
+  else
+    die "couldn't point Tailscale Serve at http://$expected; run: sudo tailscale ${serve_args[*]}" \
+      "(or once: sudo tailscale set --operator=\$USER)"
+  fi
+fi
+printf 'Tailscale Serve proxies HTTPS port %s to http://%s/\n' "$SERVE_HTTPS_PORT" "$expected"

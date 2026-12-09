@@ -207,6 +207,7 @@ Use a fresh report output directory for each generation and browse
 |--------|-------------|
 | `script/setup-keys` | Generate per-machine SSH/GPG keys and upload public keys to GitHub |
 | `script/load-secrets` | Load secrets from Bitwarden Secrets Manager |
+| `script/openchamber-tailscale` | Run OpenChamber's built-in service on the Tailscale IP only and point Tailscale Serve's HTTPS proxy at it |
 
 ## Devcontainer Setup
 
