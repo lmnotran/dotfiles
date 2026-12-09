@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# Reset the Wi-Fi MAC address so a captive portal sees a fresh device.
+
+set -euo pipefail
+
+backup_file="${HOME}/.wifi-mac-reset-backup"
+readonly backup_file
+
+usage()
+{
+    cat <<EOF
+Usage: $(basename "$0") [-h] [--restore] [--show] [--mac MAC] [--iface IFACE]
+
+Change the Wi-Fi MAC address on macOS. A new MAC makes a hotspot's captive
+portal treat this Mac as a new device, which can clear a time limit. The
+change lasts until the next reboot; it is not persistent.
+
+With no option it backs up the current MAC to ${backup_file} and applies a
+random, locally-administered one. Needs sudo.
+
+Changing the MAC twice in a row usually fails with "Can't assign requested
+address"; this script powers Wi-Fi off, sets the address while it's down, then
+powers it back on, which avoids that.
+
+Options:
+  -h, --help       show this help and exit
+  --show           print the current Wi-Fi MAC and exit, change nothing
+  --restore        put back the MAC saved in the backup file
+  --mac MAC        apply this MAC instead of a random one (xx:xx:xx:xx:xx:xx)
+  --iface IFACE    Wi-Fi interface to use. Default: auto-detected, usually en0
+
+Prefer a window? There's a GUI version: https://github.com/lmnotran/mac-reset
+
+You comply with the venue's terms of service and applicable law. This tool
+is for your own devices.
+EOF
+}
+
+usage_error()
+{
+    echo "$1" >&2
+    usage >&2
+    exit 2
+}
+
+parse_args()
+{
+    show=false
+    restore=false
+    mac=''
+    iface=''
+
+    while (($# > 0)); do
+        case "$1" in
+            --show)
+                show=true
+                ;;
+            --restore)
+                restore=true
+                ;;
+            --mac)
+                shift
+                mac=${1:-}
+                if [[ -z ${mac} ]]; then
+                    usage_error "--mac needs a value"
+                fi
+                ;;
+            --iface)
+                shift
+                iface=${1:-}
+                if [[ -z ${iface} ]]; then
+                    usage_error "--iface needs a value"
+                fi
+                ;;
+            -h | --help)
+                usage
+                exit 0
+                ;;
+            -*)
+                usage_error "Unknown option: $1"
+                ;;
+            *)
+                usage_error "Unexpected argument: $1"
+                ;;
+        esac
+        shift
+    done
+
+    if [[ ${restore} == true && -n ${mac} ]]; then
+        usage_error "--restore and --mac can't be used together"
+    fi
+}
+
+# Print the Wi-Fi hardware port's device name, like en0.
+detect_iface()
+{
+    local name
+    name=$(networksetup -listallhardwareports \
+        | awk '/Wi-Fi/{getline; print $2}')
+
+    if [[ -z ${name} ]]; then
+        echo "Could not find a Wi-Fi interface." >&2
+        return 1
+    fi
+
+    echo "${name}"
+}
+
+# Print the current MAC of an interface.
+current_mac()
+{
+    local dev=$1
+    ifconfig "${dev}" | awk '/ether/{print $2; exit}'
+}
+
+# Print a random, locally-administered MAC. The second hex digit is 2 so the
+# address is locally administered and not multicast, which some drivers need.
+random_mac()
+{
+    local bytes
+    bytes=$(openssl rand -hex 6)
+
+    printf '%s2:%s:%s:%s:%s:%s\n' \
+        "${bytes:0:1}" \
+        "${bytes:2:2}" "${bytes:4:2}" "${bytes:6:2}" \
+        "${bytes:8:2}" "${bytes:10:2}"
+}
+
+# Set the interface's MAC. The interface must be disassociated first or the
+# driver rejects the address ("Can't assign requested address"), so power
+# Wi-Fi off, set the address while it's down, then power it back on.
+apply_mac()
+{
+    local dev=$1
+    local new=$2
+
+    echo "Turning Wi-Fi off on ${dev}..."
+    networksetup -setairportpower "${dev}" off
+    sleep 2
+
+    echo "Setting MAC to ${new}..."
+    sudo ifconfig "${dev}" ether "${new}"
+
+    echo "Turning Wi-Fi back on..."
+    networksetup -setairportpower "${dev}" on
+
+    echo "New MAC: $(current_mac "${dev}")"
+}
+
+main()
+{
+    parse_args "$@"
+
+    local dev=${iface}
+    if [[ -z ${dev} ]]; then
+        dev=$(detect_iface)
+    fi
+
+    local now
+    now=$(current_mac "${dev}")
+
+    if [[ ${show} == true ]]; then
+        echo "${dev}: ${now}"
+        return 0
+    fi
+
+    local target
+    if [[ ${restore} == true ]]; then
+        if [[ ! -f ${backup_file} ]]; then
+            echo "No backup at ${backup_file} to restore." >&2
+            return 1
+        fi
+        target=$(cat "${backup_file}")
+        echo "Restoring ${target} from backup."
+    elif [[ -n ${mac} ]]; then
+        target=${mac}
+    else
+        echo "${now}" >"${backup_file}"
+        echo "Saved current MAC ${now} to ${backup_file}."
+        target=$(random_mac)
+        echo "Generated random MAC ${target}."
+    fi
+
+    apply_mac "${dev}" "${target}"
+
+    echo "Done. Log in to the Wi-Fi again if a portal appears."
+}
+
+main "$@"
