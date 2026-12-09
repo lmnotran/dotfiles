@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -28,6 +29,10 @@ def fake_commands(
 case "$1" in
   ip) printf '%s\\n' '{TAILSCALE_IP}' ;;
   serve)
+    if [[ "$2" == status ]]; then
+      cat '{tmp_path}/serve-status.json' 2>/dev/null || printf '{{}}\\n'
+      exit 0
+    fi
     [[ -f '{tmp_path}/serve-denied' ]] && exit 1
     printf '%s\\n' "$@" > '{tmp_path}/serve-args'
     ;;
@@ -138,6 +143,45 @@ def test_prints_sudo_command_when_serve_is_denied_without_terminal(
         in result.stderr
     )
     assert active_file.exists()
+    assert not (tmp_path / "sudo-calls").exists()
+
+
+
+def test_skips_serve_when_it_already_points_at_tailscale_ip(
+    tmp_path: Path, fake_commands: tuple[dict[str, str], Path, Path]
+) -> None:
+    environment, _active_file, _calls_file = fake_commands
+    (tmp_path / "serve-denied").touch()
+    (tmp_path / "serve-status.json").write_text(
+        json.dumps(
+            {
+                "Web": {
+                    "host.example.ts.net:8443": {
+                        "Handlers": {"/": {"Proxy": "http://127.0.0.1:18000"}}
+                    },
+                    "host.example.ts.net:443": {
+                        "Handlers": {"/": {"Proxy": f"http://{TAILSCALE_IP}:3000"}}
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = REAL_RUN(
+        ["/bin/bash", str(SCRIPT)],
+        cwd=tmp_path,
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert f"proxies HTTPS port 443 to http://{TAILSCALE_IP}:3000/" in result.stdout
+    assert not (tmp_path / "serve-args").exists()
     assert not (tmp_path / "sudo-calls").exists()
 
 

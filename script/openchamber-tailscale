@@ -16,7 +16,7 @@ die() {
   exit 1
 }
 
-for tool in openchamber tailscale systemctl ss awk; do
+for tool in openchamber tailscale systemctl ss awk jq; do
   command -v "$tool" >/dev/null 2>&1 || die "required command not found: $tool"
 done
 
@@ -75,7 +75,13 @@ printf 'OpenChamber is listening only on %s. Open http://%s/\n' "$expected" "$ex
 # 127.0.0.1 backend returns 502 now that nothing listens on loopback.
 # Changing Serve needs root unless this user is the Tailscale operator.
 serve_args=(serve --bg "--https=$SERVE_HTTPS_PORT" "http://$expected")
-if ! tailscale "${serve_args[@]}" >/dev/null 2>&1; then
+current_proxy="$(tailscale serve status --json 2>/dev/null \
+  | jq -r --arg port ":$SERVE_HTTPS_PORT" \
+    '.Web // {} | to_entries[] | select(.key | endswith($port)) | .value.Handlers["/"].Proxy // empty' \
+    2>/dev/null)" || current_proxy=""
+if [[ "$current_proxy" == "http://$expected" ]]; then
+  :
+elif ! tailscale "${serve_args[@]}" >/dev/null 2>&1; then
   if [[ -t 0 ]] && command -v sudo >/dev/null 2>&1; then
     sudo tailscale "${serve_args[@]}" >/dev/null \
       || die "couldn't point Tailscale Serve at http://$expected"

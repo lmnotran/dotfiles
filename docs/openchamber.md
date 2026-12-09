@@ -73,7 +73,7 @@ tailscale serve --bg --https=443 http://<tailscale-ip>:3000
 
 It checks that port 3000 is bound only to the Tailscale address, and stops the service if it isn't.
 Serve has to point at the Tailscale address too. A `127.0.0.1:3000` backend gets a 502, since nothing listens there.
-Changing Serve needs root unless you ran `sudo tailscale set --operator=$USER`. In a terminal, the script falls back to `sudo`. Otherwise it prints the command to run.
+If Serve already points there, the script leaves it alone. Changing Serve needs root unless you ran `sudo tailscale set --operator=$USER`. In a terminal, the script falls back to `sudo`. Otherwise it prints the command to run.
 Re-run the script if the Tailscale address changes.
 
 ## Gotchas
