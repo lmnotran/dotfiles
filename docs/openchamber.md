@@ -76,6 +76,13 @@ Serve has to point at the Tailscale address too. A `127.0.0.1:3000` backend gets
 If Serve already points there, the script leaves it alone. Changing Serve needs root unless you ran `sudo tailscale set --operator=$USER`. In a terminal, the script falls back to `sudo`. Otherwise it prints the command to run.
 Re-run the script if the Tailscale address changes.
 
+## Memory cap on bao
+
+bao has 4 GB, and OpenChamber was its biggest memory user. chezmoi gives it a drop-in there, `~/.config/systemd/user/openchamber.service.d/memory.conf`, with `MemoryHigh=1200M` and `MemoryMax=2G`.
+Agent commands run in the same cgroup, so a test run or browser counts too.
+After `chezmoi apply`, run `systemctl --user daemon-reload`. That sets the cap on the running service without restarting it.
+`systemctl --user show openchamber.service -p MemoryCurrent -p MemoryHigh -p MemoryMax` shows where it stands.
+
 ## Gotchas
 
 - The unit points at node's real path, which for Homebrew includes the version. After a node upgrade, run `startup enable` again. Otherwise the service won't start once Homebrew removes the old version.
