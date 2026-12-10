@@ -82,6 +82,7 @@ bao has 4 GB, and OpenChamber was its biggest memory user. chezmoi gives it a dr
 Agent commands run in the same cgroup, so a test run or browser counts too.
 After `chezmoi apply`, run `systemctl --user daemon-reload`. That sets the cap on the running service without restarting it.
 `systemctl --user show openchamber.service -p MemoryCurrent -p MemoryHigh -p MemoryMax` shows where it stands.
+An OOM kill shows in `journalctl --user -u openchamber.service -g oom`. To undo the cap, delete the file and run `systemctl --user daemon-reload`.
 
 ## Gotchas
 
