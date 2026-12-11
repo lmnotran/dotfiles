@@ -81,7 +81,7 @@ is_work_machine() {
 # =============================================================================
 is_gh_account_logged_in() {
     local account="$1"
-    gh auth status 2>&1 | grep -q "Logged in to github.com account $account"
+    grep -q "Logged in to github.com account $account" < <(gh auth status 2>&1)
 }
 
 get_active_gh_account() {
@@ -154,7 +154,7 @@ upload_ssh_to_gh() {
     # Check if key is already on GitHub by matching its public key
     local pub_key
     pub_key=$(awk '{print $2}' "$pub_path")
-    if gh ssh-key list 2>/dev/null | grep -q "$pub_key"; then
+    if grep -q "$pub_key" < <(gh ssh-key list 2>/dev/null); then
         local fingerprint
         fingerprint=$(ssh-keygen -lf "$pub_path" -E sha256 2>/dev/null | awk '{print $2}')
         info "$label key already present on $gh_account ($fingerprint)"
@@ -168,7 +168,7 @@ upload_ssh_to_gh() {
     local add_output
     if add_output=$(gh ssh-key add "$pub_path" --title "$title" 2>&1); then
         success "Uploaded $label key to $gh_account"
-    elif echo "$add_output" | grep -q "admin:public_key"; then
+    elif grep -q "admin:public_key" <<<"$add_output"; then
         warn "Token is missing the admin:public_key scope — requesting it now..."
         if gh auth refresh -h github.com -s admin:public_key; then
             info "Retrying upload..."
@@ -258,7 +258,7 @@ upload_gpg_to_gh() {
     fi
 
     # Check if this key is already on GitHub by matching its key id
-    if gh gpg-key list 2>/dev/null | grep -q "$key_id"; then
+    if grep -q "$key_id" < <(gh gpg-key list 2>/dev/null); then
         info "$label key already present on $gh_account ($key_id)"
         if [[ -n "$prev_active" && "$prev_active" != "$gh_account" ]]; then
             gh auth switch --user "$prev_active" > /dev/null
@@ -270,7 +270,7 @@ upload_gpg_to_gh() {
     local add_output
     if add_output=$(gpg --armor --export "$key_id" | gh gpg-key add - 2>&1); then
         success "Uploaded $label key to $gh_account"
-    elif echo "$add_output" | grep -q "admin:gpg_key"; then
+    elif grep -q "admin:gpg_key" <<<"$add_output"; then
         warn "Token is missing the admin:gpg_key scope — requesting it now..."
         if gh auth refresh -h github.com -s admin:gpg_key; then
             info "Retrying upload..."
