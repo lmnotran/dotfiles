@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+"""rift-prices — daily Riftbound prices from TCGCSV, kept in SQLite.
+
+Usage:
+    rift-prices sync [--force]
+    rift-prices backfill [--days N]
+    rift-prices movers [--days N] [--min-price USD] [--limit N] [--down] [--held] [--json]
+    rift-prices price QUERY... [--json]
+    rift-prices import-collectr FILE
+    rift-prices portfolio [--days N] [--json]
+
+TCGCSV (tcgcsv.com) mirrors TCGplayer's price API once a day, at about 20:00 UTC.
+sync stores that day's snapshot of every Riftbound printing: market, low, mid and
+high, for each finish. It does nothing when the day is already stored, so a cron
+job can run it hourly or nightly without asking TCGCSV for more than one sync a
+day. backfill loads past days from TCGCSV's daily archives, so movers has history
+to compare against on the first day. It needs the py7zr module or a 7z or 7zz
+binary.
+
+movers ranks the change in market price between the newest snapshot and the one
+N days before it. price looks a card up by name or TCGplayer product ID.
+import-collectr replaces the stored holdings with a Collectr CSV export, matched
+by TCGplayer product ID, or else by name and card number. portfolio values those
+holdings and their change over N days.
+
+These are TCGplayer's aggregate prices, not individual listings.
+
+The database is $RIFT_PRICES_DB, or else $XDG_DATA_HOME/rift-prices/prices.db
+(~/.local/share/rift-prices/prices.db).
+
+Exit status: 0 on success, 1 when there is no data to answer with or a CSV row
+didn't match, 3 when TCGCSV can't be read.
+
+Examples:
+    rift-prices sync && rift-prices backfill --days 30
+    rift-prices movers --days 7 --min-price 5
+    rift-prices price "irelia fervent"
+    rift-prices import-collectr ~/Downloads/collectr-export.csv && rift-prices portfolio
+
+Cron (nightly, after TCGCSV updates):
+    30 21 * * * ~/.local/bin/rift-prices sync >/dev/null
+"""
+
+import argparse
+import csv
+import http.client
+import io
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from dataclasses import asdict, dataclass
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Final
+
+BASE: Final = "https://tcgcsv.com"
+CATEGORY: Final = 89  # Riftbound: League of Legends Trading Card Game
+USER_AGENT: Final = "rift-prices (personal price tracker)"
+SCHEMA: Final = """
+CREATE TABLE IF NOT EXISTS groups (
+    group_id INTEGER PRIMARY KEY, name TEXT NOT NULL, abbreviation TEXT, published_on TEXT);
+CREATE TABLE IF NOT EXISTS products (
+    product_id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL, name TEXT NOT NULL,
+    number TEXT, rarity TEXT, url TEXT);
+CREATE TABLE IF NOT EXISTS prices (
+    day TEXT NOT NULL, product_id INTEGER NOT NULL, sub_type TEXT NOT NULL,
+    low REAL, mid REAL, high REAL, market REAL,
+    PRIMARY KEY (day, product_id, sub_type));
+CREATE TABLE IF NOT EXISTS holdings (
+    product_id INTEGER NOT NULL, sub_type TEXT NOT NULL, quantity INTEGER NOT NULL, cost REAL,
+    PRIMARY KEY (product_id, sub_type));
+"""
+
+
+class SourceError(Exception):
+    """TCGCSV couldn't be read, or answered with something unexpected."""
+
+
+class NoData(Exception):
+    """The database has nothing to answer with yet."""
+
+
+@dataclass(frozen=True, slots=True)
+class Row:
+    product_id: int
+    name: str
+    set: str
+    number: str
+    sub_type: str
+    market: float | None
+    low: float | None
+    then: float | None
+    change: float | None
+    percent: float | None
+    url: str
+
+
+# --- TCGCSV ------------------------------------------------------------------
+
+
+def fetch(path: str) -> bytes:
+    """GET a TCGCSV path. Tests replace this."""
+    request = urllib.request.Request(BASE + path, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            body: bytes = response.read()
+            return body
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
+        raise SourceError(f"{BASE}{path}: {error}") from error
+
+
+def fetch_results(path: str) -> list[dict[str, Any]]:
+    try:
+        payload = json.loads(fetch(path))
+    except json.JSONDecodeError as error:
+        raise SourceError(f"{BASE}{path} didn't answer with JSON") from error
+    if not isinstance(payload, dict) or not payload.get("success") or not isinstance(payload.get("results"), list):
+        raise SourceError(f"{BASE}{path} answered without results: {str(payload)[:200]}")
+    results: list[dict[str, Any]] = payload["results"]
+    return results
+
+
+def snapshot_day() -> str:
+    """The UTC day of TCGCSV's latest update, such as 2026-12-12."""
+    text = fetch("/last-updated.txt").decode().strip()
+    try:
+        return datetime.fromisoformat(text.replace("+0000", "+00:00")).astimezone(timezone.utc).date().isoformat()
+    except ValueError as error:
+        raise SourceError(f"unexpected last-updated time: {text!r}") from error
+
+
+# --- database ----------------------------------------------------------------
+
+
+def db_path() -> Path:
+    if override := os.environ.get("RIFT_PRICES_DB"):
+        return Path(override).expanduser()
+    data_home = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local/share")
+    return Path(data_home) / "rift-prices/prices.db"
+
+
+def connect() -> sqlite3.Connection:
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
+    connection.executescript(SCHEMA)
+    return connection
+
+
+def extended(product: dict[str, Any], name: str) -> str | None:
+    for item in product.get("extendedData") or []:
+        if item.get("name") == name:
+            return str(item.get("value"))
+    return None
+
+
+def store_prices(db: sqlite3.Connection, day: str, prices: list[dict[str, Any]]) -> int:
+    rows = [(day, p["productId"], p.get("subTypeName") or "Normal", p.get("lowPrice"), p.get("midPrice"),
+             p.get("highPrice"), p.get("marketPrice")) for p in prices if "productId" in p]
+    db.executemany("INSERT OR REPLACE INTO prices VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+    return len(rows)
+
+
+def days_stored(db: sqlite3.Connection) -> list[str]:
+    return [r[0] for r in db.execute("SELECT DISTINCT day FROM prices ORDER BY day")]
+
+
+def sync(db: sqlite3.Connection, force: bool) -> str:
+    day = snapshot_day()
+    if day in days_stored(db) and not force:
+        return f"{day} is already stored."
+    groups = fetch_results(f"/tcgplayer/{CATEGORY}/groups")
+    count = 0
+    for group in groups:
+        gid = group["groupId"]
+        db.execute("INSERT OR REPLACE INTO groups VALUES (?, ?, ?, ?)",
+                   (gid, group.get("name", ""), group.get("abbreviation"), group.get("publishedOn")))
+        for product in fetch_results(f"/tcgplayer/{CATEGORY}/{gid}/products"):
+            db.execute("INSERT OR REPLACE INTO products VALUES (?, ?, ?, ?, ?, ?)",
+                       (product["productId"], gid, product.get("name", ""), extended(product, "Number"),
+                        extended(product, "Rarity"), product.get("url")))
+        count += store_prices(db, day, fetch_results(f"/tcgplayer/{CATEGORY}/{gid}/prices"))
+    db.commit()
+    return f"Stored {count} prices for {day} across {len(groups)} sets."
+
+
+def extract_category(archive: bytes, day: str, workdir: Path) -> Path:
+    """Unpack this category's price files from a daily archive and return their folder."""
+    source = workdir / "prices.7z"
+    source.write_bytes(archive)
+    prefix = f"{day}/{CATEGORY}/"
+    try:
+        import py7zr  # type: ignore[import-not-found]
+    except ImportError:
+        binary = shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")
+        if not binary:
+            raise SourceError("backfill needs the py7zr module or a 7z binary (brew install sevenzip, apt install 7zip)")
+        subprocess.run([binary, "x", "-y", f"-o{workdir}", str(source), f"{prefix}*"],
+                       check=True, stdout=subprocess.DEVNULL)
+    else:
+        with py7zr.SevenZipFile(source) as z:
+            z.extract(path=workdir, targets=[n for n in z.getnames() if n.startswith(prefix)])
+    return workdir / day / str(CATEGORY)
+
+
+def backfill(db: sqlite3.Connection, days: int, today: date | None = None) -> str:
+    """Load the N days before the newest stored snapshot (or before today when none is stored)."""
+    stored = days_stored(db)
+    anchor = date.fromisoformat(stored[-1]) if stored else (today or datetime.now(timezone.utc).date())
+    have = set(stored)
+    wanted = [(anchor - timedelta(days=n)).isoformat() for n in range(1, days + 1)]
+    loaded: list[str] = []
+    missing: list[str] = []
+    for day in wanted:
+        if day in have:
+            continue
+        try:
+            archive = fetch(f"/archive/tcgplayer/prices-{day}.ppmd.7z")
+        except SourceError:
+            missing.append(day)
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = extract_category(archive, day, Path(tmp))
+            for prices in sorted(folder.glob("*/prices")):
+                payload = json.loads(prices.read_text())
+                store_prices(db, day, payload.get("results") or [])
+        db.commit()
+        loaded.append(day)
+    lines = [f"Loaded {len(loaded)} days." if loaded else "Nothing to load; those days are already stored."]
+    if missing:
+        lines.append(f"No archive for {len(missing)} days: {', '.join(sorted(missing))}")
+    return "\n".join(lines)
+
+
+# --- queries -----------------------------------------------------------------
+
+
+def latest_and_then(db: sqlite3.Connection, days: int) -> tuple[str, str | None]:
+    stored = days_stored(db)
+    if not stored:
+        raise NoData("No prices stored yet. Run rift-prices sync first.")
+    latest = stored[-1]
+    cutoff = (date.fromisoformat(latest) - timedelta(days=days)).isoformat()
+    earlier = [d for d in stored if d <= cutoff]
+    return latest, (earlier[-1] if earlier else None)
+
+
+ROW_SQL: Final = """
+SELECT p.product_id, p.name, COALESCE(g.abbreviation, g.name, '') AS set_code, COALESCE(p.number, '') AS number,
+       now.sub_type, now.market, now.low, old.market AS earlier, COALESCE(p.url, '') AS url
+FROM prices now
+JOIN products p USING (product_id)
+LEFT JOIN groups g USING (group_id)
+LEFT JOIN prices old ON old.product_id = now.product_id AND old.sub_type = now.sub_type AND old.day = :earlier
+WHERE now.day = :latest
+"""
+
+
+def to_row(r: sqlite3.Row) -> Row:
+    change = pct = None
+    if r["market"] is not None and r["earlier"]:
+        change = round(r["market"] - r["earlier"], 2)
+        pct = round(100 * change / r["earlier"], 1)
+    return Row(r["product_id"], r["name"], r["set_code"], r["number"], r["sub_type"], r["market"], r["low"],
+               r["earlier"], change, pct, r["url"])
+
+
+def movers(db: sqlite3.Connection, days: int, min_price: float, limit: int, down: bool, held: bool) -> tuple[str, str | None, list[Row]]:
+    latest, then = latest_and_then(db, days)
+    if then is None:
+        raise NoData(f"No snapshot from {days} days before {latest}. Run rift-prices backfill --days {days}.")
+    sql = ROW_SQL + " AND now.market >= :min AND old.market > 0"
+    if held:
+        sql += " AND EXISTS (SELECT 1 FROM holdings h WHERE h.product_id = now.product_id AND h.sub_type = now.sub_type)"
+    rows = [to_row(r) for r in db.execute(sql, {"latest": latest, "earlier": then, "min": min_price})]
+    rows.sort(key=lambda r: r.percent or 0.0, reverse=not down)
+    return latest, then, rows[:limit]
+
+
+def lookup(db: sqlite3.Connection, terms: list[str], days: int = 7) -> tuple[str, str | None, list[Row]]:
+    latest, then = latest_and_then(db, days)
+    query = " ".join(terms).strip()
+    params: dict[str, Any] = {"latest": latest, "earlier": then or ""}
+    if query.isdigit():
+        sql = ROW_SQL + " AND p.product_id = :id"
+        params["id"] = int(query)
+    else:
+        sql = ROW_SQL
+        for n, word in enumerate(re.findall(r"[a-z0-9']+", query.lower())):
+            sql += f" AND LOWER(p.name || ' ' || COALESCE(p.number, '')) LIKE :w{n}"
+            params[f"w{n}"] = f"%{word}%"
+    rows = [to_row(r) for r in db.execute(sql + " ORDER BY now.market DESC", params)]
+    return latest, then, rows
+
+
+# --- Collectr import ---------------------------------------------------------
+
+
+def norm(header: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", header.lower())
+
+
+def pick(record: dict[str, str], *names: str) -> str:
+    for name in names:
+        value = record.get(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
+def number_only(value: str) -> float | None:
+    cleaned = re.sub(r"[^0-9.\-]", "", value)
+    try:
+        return float(cleaned) if cleaned else None
+    except ValueError:
+        return None
+
+
+def import_collectr(db: sqlite3.Connection, text: str) -> tuple[int, list[str]]:
+    reader = csv.DictReader(io.StringIO(text.lstrip("﻿")))
+    holdings: dict[tuple[int, str], tuple[int, float | None]] = {}
+    skipped: list[str] = []
+    for line, raw in enumerate(reader, start=2):
+        record = {norm(k): (v or "") for k, v in raw.items() if k}
+        category = pick(record, "category", "game", "productline")
+        if category and "riftbound" not in category.lower():
+            continue
+        name = pick(record, "productname", "name", "cardname")
+        quantity = int(number_only(pick(record, "quantity", "qty", "count")) or 1)
+        cost = number_only(pick(record, "averagecostpaid", "costpaid", "cost", "purchaseprice"))
+        variant = pick(record, "printing", "variance", "printingvariance", "finish", "subtype", "subtypename").lower()
+        product_id = int(number_only(pick(record, "productid", "tcgplayerproductid", "tcgplayerid")) or 0)
+        if not product_id:
+            number = pick(record, "cardnumber", "number", "collectornumber")
+            match = db.execute("SELECT product_id FROM products WHERE LOWER(name) = LOWER(?) AND number = ?",
+                               (name, number)).fetchall()
+            product_id = match[0][0] if len(match) == 1 else 0
+        finishes = [r[0] for r in db.execute("SELECT DISTINCT sub_type FROM prices WHERE product_id = ?", (product_id,))]
+        if not product_id or not finishes:
+            skipped.append(f"line {line}: {name or '(no name)'}")
+            continue
+        wanted = next((f for f in finishes if variant and f.lower() in variant), None)
+        sub_type = wanted or ("Foil" if "foil" in variant and "Foil" in finishes else finishes[0])
+        old_quantity, old_cost = holdings.get((product_id, sub_type), (0, None))
+        holdings[(product_id, sub_type)] = (old_quantity + quantity, cost if cost is not None else old_cost)
+    db.execute("DELETE FROM holdings")
+    db.executemany("INSERT INTO holdings VALUES (?, ?, ?, ?)",
+                   [(pid, sub, qty, cost) for (pid, sub), (qty, cost) in holdings.items()])
+    db.commit()
+    return len(holdings), skipped
+
+
+def portfolio(db: sqlite3.Connection, days: int) -> tuple[str, str | None, list[dict[str, Any]]]:
+    latest, then = latest_and_then(db, days)
+    sql = ROW_SQL.replace("FROM prices now", "FROM holdings h JOIN prices now ON now.product_id = h.product_id"
+                                             " AND now.sub_type = h.sub_type")
+    sql = sql.replace("SELECT p.product_id,", "SELECT h.quantity, h.cost, p.product_id,")
+    items = []
+    for r in db.execute(sql, {"latest": latest, "earlier": then or ""}):
+        row = to_row(r)
+        value = (row.market or 0.0) * r["quantity"]
+        items.append({**asdict(row), "quantity": r["quantity"], "cost": r["cost"], "value": round(value, 2),
+                      "value_change": round((row.change or 0.0) * r["quantity"], 2)})
+    items.sort(key=lambda i: i["value"], reverse=True)
+    return latest, then, items
+
+
+# --- output ------------------------------------------------------------------
+
+
+def money(value: float | None) -> str:
+    return "—" if value is None else f"${value:,.2f}"
+
+
+def signed(value: float | None) -> str:
+    return "—" if value is None else f"{value:+,.2f}"
+
+
+def percent(value: float | None) -> str:
+    return "—" if value is None else f"{value:+.1f}%"
+
+
+def label(row: Row) -> str:
+    finish = "" if row.sub_type == "Normal" else f" [{row.sub_type}]"
+    return f"{row.name}{finish} ({row.set} {row.number})".replace(" )", ")")
+
+
+def print_rows(rows: list[Row], header: str) -> None:
+    print(header)
+    width = max((len(label(r)) for r in rows), default=10)
+    for r in rows:
+        print(f"  {label(r):<{width}}  {money(r.market):>10}  {percent(r.percent):>8}  {signed(r.change):>9}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="rift-prices", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    p_sync = commands.add_parser("sync", help="store today's TCGCSV snapshot")
+    p_sync.add_argument("--force", action="store_true", help="fetch even when the day is already stored")
+    p_back = commands.add_parser("backfill", help="load past days from TCGCSV's daily archives")
+    p_back.add_argument("--days", type=int, default=30)
+    p_move = commands.add_parser("movers", help="biggest market-price changes")
+    p_move.add_argument("--days", type=int, default=7)
+    p_move.add_argument("--min-price", type=float, default=2.0, help="ignore cards below this market price")
+    p_move.add_argument("--limit", type=int, default=25)
+    p_move.add_argument("--down", action="store_true", help="biggest drops instead of rises")
+    p_move.add_argument("--held", action="store_true", help="only cards in your imported holdings")
+    p_move.add_argument("--json", action="store_true")
+    p_price = commands.add_parser("price", help="look up a card by name or product ID")
+    p_price.add_argument("query", nargs="+")
+    p_price.add_argument("--days", type=int, default=7)
+    p_price.add_argument("--json", action="store_true")
+    p_import = commands.add_parser("import-collectr", help="replace holdings with a Collectr CSV export")
+    p_import.add_argument("file", type=Path)
+    p_port = commands.add_parser("portfolio", help="value your holdings")
+    p_port.add_argument("--days", type=int, default=7)
+    p_port.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+
+    try:
+        with connect() as db:
+            if args.command == "sync":
+                print(sync(db, args.force))
+            elif args.command == "backfill":
+                print(backfill(db, args.days))
+            elif args.command == "movers":
+                latest, then, rows = movers(db, args.days, args.min_price, args.limit, args.down, args.held)
+                if args.json:
+                    print(json.dumps({"latest": latest, "then": then, "cards": [asdict(r) for r in rows]}, indent=2))
+                else:
+                    direction = "Drops" if args.down else "Rises"
+                    print_rows(rows, f"{direction} in market price, {then} → {latest} (≥ {money(args.min_price)}):")
+            elif args.command == "price":
+                latest, then, rows = lookup(db, args.query, args.days)
+                if not rows:
+                    raise NoData(f"No card matches {' '.join(args.query)!r}.")
+                if args.json:
+                    print(json.dumps({"latest": latest, "then": then, "cards": [asdict(r) for r in rows]}, indent=2))
+                else:
+                    print_rows(rows, f"Market price on {latest}, change since {then or 'no earlier snapshot'}:")
+                    if len(rows) == 1:
+                        print(f"  {rows[0].url}")
+            elif args.command == "import-collectr":
+                count, skipped = import_collectr(db, args.file.read_text(encoding="utf-8"))
+                print(f"Stored {count} Riftbound holdings.")
+                if skipped:
+                    print(f"{len(skipped)} rows didn't match a Riftbound product:", *skipped, sep="\n  ")
+                    sys.exit(1)
+            elif args.command == "portfolio":
+                latest, then, items = portfolio(db, args.days)
+                if not items:
+                    raise NoData("No holdings. Run rift-prices import-collectr FILE first.")
+                total = sum(i["value"] for i in items)
+                delta = sum(i["value_change"] for i in items)
+                if args.json:
+                    print(json.dumps({"latest": latest, "then": then, "total": round(total, 2),
+                                      "change": round(delta, 2), "holdings": items}, indent=2))
+                else:
+                    print(f"Holdings on {latest}: {money(total)} ({signed(delta)} since {then or 'no earlier snapshot'})")
+                    for i in items:
+                        name = label(Row(**{k: i[k] for k in Row.__dataclass_fields__}))
+                        print(f"  {i['quantity']:>3} × {name}  {money(i['market'])}  = {money(i['value'])}"
+                              f"  {percent(i['percent'])}")
+    except NoData as error:
+        print(error, file=sys.stderr)
+        sys.exit(1)
+    except SourceError as error:
+        print(f"TCGCSV: {error}", file=sys.stderr)
+        sys.exit(3)
+
+
+if __name__ == "__main__":
+    main()
