@@ -127,7 +127,7 @@ Load a profile into the current shell before running tools that need it:
 
 ```bash
 # Load secrets for a profile
-secrets docker        # cloudflare, paperless, pihole, mariadb
+secrets docker        # cloudflare, traefik, paperless, immich, pihole, mariadb
 secrets work          # GHCR_TOKEN, GITHUB_TOKEN
 secrets jira          # Jira credentials
 secrets all           # everything
