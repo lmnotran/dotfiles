@@ -53,13 +53,13 @@ PROTECTION: Final = {"required_pull_request_reviews": {"required_approving_revie
 
 
 def serve(state: ModuleType, monkeypatch: pytest.MonkeyPatch, *, protection: object = PROTECTION,
-          rulesets: list[dict[str, Any]] | None = None, stacks: list[list[dict[str, Any]]] | None = None,
+          rulesets: list[dict[str, Any]] | Exception | None = None, stacks: list[list[dict[str, Any]]] | None = None,
           checks: object = None, required: object = None, pull: dict[str, Any] | None = None,
           behind: object = "3\n") -> Mock:
     api = {
         "repos/o/r/stacks?per_page=100": json.dumps([[STACK]] if stacks is None else stacks),
         "repos/o/r/branches/master/protection": protection,
-        "repos/o/r/rules/branches/master": json.dumps(rulesets or []),
+        "repos/o/r/rules/branches/master": rulesets or [],
         COMPARE: behind,
     }
 
@@ -69,6 +69,8 @@ def serve(state: ModuleType, monkeypatch: pytest.MonkeyPatch, *, protection: obj
         answer = api[args[1]]
         if isinstance(answer, Exception):
             raise answer
+        if args[1].endswith("rules/branches/master") and "--slurp" in args:
+            return json.dumps([answer])
         return answer if isinstance(answer, str) else json.dumps(answer)
 
     def pr_checks(repo: str, number: int, only_required: bool) -> object:
@@ -192,8 +194,38 @@ def test_without_admin_rules_come_from_rulesets(state: ModuleType, monkeypatch: 
     state.main(["17", "-R", "o/r"])
     # Then
     assert capsys.readouterr().out.splitlines()[-1] == (
-        "master rules: 2 approvals, approvals survive a push, the last push needs its own approval, must be up to date. "
-        "Branch protection isn't readable without admin, so this is rulesets only")
+        "master rules: 2 approvals, push dismissal unknown, the last push needs its own approval, must be up to date. "
+        "Branch protection is only partially visible")
+
+
+@pytest.mark.parametrize("retargeted,manual", [(False, False), (True, False), (False, True)])
+def test_hidden_protection_uses_only_push_evidence_on_current_base(
+        state: ModuleType, monkeypatch: pytest.MonkeyPatch, retargeted: bool, manual: bool) -> None:
+    events = [{"__typename": "ReviewDismissedEvent", "previousReviewState": "APPROVED",
+               "pullRequestCommit": None if manual else {"commit": {"oid": OLD}}}]
+    if retargeted:
+        events.append({"__typename": "BaseRefChangedEvent"})
+    pull = pr(baseRef={"refUpdateRule": {"requiredApprovingReviewCount": 1, "requiresCodeOwnerReviews": True}},
+              timelineItems={"nodes": events})
+    serve(state, monkeypatch, protection=state.GhError("Not Found (HTTP 404)"), pull=pull)
+    result = state.collect("o", "r", 17)
+    assert result["baseRules"]["pushDismissesApprovals"] is None
+    line = state.render(result).splitlines()[-1]
+    assert "1 approval, code owners, push dismissal unknown" in line
+    assert ("a push dismissed an approval on this PR" in line) == (not retargeted and not manual)
+
+
+def test_later_ruleset_can_require_dismissal(state: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    serve(state, monkeypatch, protection=state.GhError("Forbidden (HTTP 403)"), rulesets=[
+        {"type": "pull_request", "parameters": {"dismiss_stale_reviews_on_push": value}} for value in (False, True)])
+    assert state.collect("o", "r", 17)["baseRules"]["pushDismissesApprovals"] is True
+
+
+@pytest.mark.parametrize("protection,expected", [({}, None), (PROTECTION, True)])
+def test_unreadable_rulesets_keep_known_protection(state: ModuleType, monkeypatch: pytest.MonkeyPatch,
+                                                  protection: dict[str, Any], expected: bool | None) -> None:
+    serve(state, monkeypatch, protection=protection, rulesets=state.GhError("Forbidden (HTTP 403)"))
+    assert state.collect("o", "r", 17)["baseRules"]["pushDismissesApprovals"] is expected
 
 
 def test_unprotected_branch_is_known_not_unreadable(state: ModuleType, monkeypatch: pytest.MonkeyPatch,

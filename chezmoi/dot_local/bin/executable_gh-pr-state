@@ -20,8 +20,8 @@ It shows:
 - the base branch's review rules: approvals needed, code owners, whether a
   push dismisses approvals, and whether the branch must be up to date
 
-Reading branch protection needs admin access. Without it, the rules come from
-rulesets only, and the output says so.
+If rules are hidden, push dismissal can be unknown (null in JSON). A previous
+push dismissal on this PR is evidence, not proof of the current setting.
 """
 import argparse
 import json
@@ -43,6 +43,10 @@ query($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       number title url state isDraft body headRefName headRefOid baseRefName
       mergeable mergeStateStatus reviewDecision
+      baseRef { refUpdateRule { requiredApprovingReviewCount requiresCodeOwnerReviews } }
+      timelineItems(last: 100, itemTypes: [REVIEW_DISMISSED_EVENT, BASE_REF_CHANGED_EVENT]) {
+        nodes { __typename ... on ReviewDismissedEvent { previousReviewState pullRequestCommit { commit { oid } } } }
+      }
       latestOpinionatedReviews(first: 100) { nodes { author { login } state submittedAt commit { oid } } }
       reviewRequests(first: 100) { nodes { requestedReviewer {
         ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug } } } }
@@ -119,26 +123,50 @@ def find_stack(repo: str, number: int) -> dict[str, Any] | None:
     return stacks[0] if stacks else None
 
 
-def base_rules(repo: str, base: str) -> dict[str, Any]:
+def previous_push_dismissal(pr: dict[str, Any]) -> bool:
+    for event in reversed(pr.get("timelineItems", {}).get("nodes", [])):
+        if event["__typename"] == "BaseRefChangedEvent":
+            break
+        if event.get("previousReviewState") == "APPROVED" and event.get("pullRequestCommit"):
+            return True
+    return False
+
+
+def base_rules(repo: str, pr: dict[str, Any]) -> dict[str, Any]:
     """Review rules on the base branch, from branch protection and rulesets combined."""
-    branch = quote(base, safe="/")
+    branch = quote(pr["baseRefName"], safe="/")
     try:
         protection: dict[str, Any] | None = json.loads(gh("api", f"repos/{repo}/branches/{branch}/protection"))
     except GhError as error:
         protection = {} if "Branch not protected" in str(error) else None
-    rulesets = json.loads(gh("api", f"repos/{repo}/rules/branches/{branch}"))
+    try:
+        pages = json.loads(gh("api", f"repos/{repo}/rules/branches/{branch}", "--paginate", "--slurp"))
+    except GhError:
+        pages = None
+    rulesets = [rule for page in pages or [] for rule in page]
+    ref = (pr.get("baseRef") or {}).get("refUpdateRule") or {}
     reviews = (protection or {}).get("required_pull_request_reviews") or {}
     status = (protection or {}).get("required_status_checks") or {}
-    rule: dict[str, Any] = next((r["parameters"] for r in rulesets if r["type"] == "pull_request"), {})
-    checks_rule: dict[str, Any] = next((r["parameters"] for r in rulesets if r["type"] == "required_status_checks"), {})
+    rules = [r.get("parameters") or {} for r in rulesets if r["type"] == "pull_request"]
+    settings = [r.get("dismiss_stale_reviews_on_push") for r in rules]
+    if reviews:
+        settings.append(reviews.get("dismiss_stale_reviews"))
+    # One enforced rule is enough for yes. No requires complete visibility.
+    dismisses: bool | None = any(settings)
+    if not dismisses and (protection is None or pages is None or None in settings):
+        dismisses = None
     return {
-        "approvals": max(reviews.get("required_approving_review_count", 0),
-                         rule.get("required_approving_review_count", 0)),
-        "codeOwners": bool(reviews.get("require_code_owner_reviews") or rule.get("require_code_owner_review")),
-        "pushDismissesApprovals": bool(reviews.get("dismiss_stale_reviews") or rule.get("dismiss_stale_reviews_on_push")),
-        "lastPushApproval": bool(reviews.get("require_last_push_approval") or rule.get("require_last_push_approval")),
-        "mustBeUpToDate": bool(status.get("strict") or checks_rule.get("strict_required_status_checks_policy")),
+        "approvals": max(ref.get("requiredApprovingReviewCount") or 0,
+                         max(r.get("required_approving_review_count", 0) for r in [reviews, *rules])),
+        "codeOwners": bool(ref.get("requiresCodeOwnerReviews") or reviews.get("require_code_owner_reviews")
+                           or any(r.get("require_code_owner_review") for r in rules)),
+        "pushDismissesApprovals": dismisses,
+        "previousPushDismissal": previous_push_dismissal(pr),
+        "lastPushApproval": any(r.get("require_last_push_approval") for r in [reviews, *rules]),
+        "mustBeUpToDate": bool(status.get("strict") or any(
+            r["parameters"].get("strict_required_status_checks_policy") for r in rulesets if r["type"] == "required_status_checks")),
         "protectionReadable": protection is not None,
+        "rulesetsReadable": pages is not None,
     }
 
 
@@ -159,7 +187,7 @@ def collect(owner: str, name: str, number: int) -> dict[str, Any]:
         every = pool.submit(pr_checks, repo, number, False)
         required = pool.submit(pr_checks, repo, number, True)
         stack = pool.submit(find_stack, repo, number)
-        rules = pool.submit(base_rules, repo, pr["baseRefName"])
+        rules = pool.submit(base_rules, repo, pr)
         behind = pool.submit(behind_base, repo, pr["baseRefName"], head)
 
         def outcome(future: Any) -> Any:
@@ -273,12 +301,17 @@ def render(state: dict[str, Any]) -> str:
         lines.append(f"{state['base']} rules: unknown ({rules['error']})")
     else:
         approvals = rules["approvals"]
+        push = {True: "a push dismisses approvals", False: "approvals survive a push",
+                None: "push dismissal unknown"}[rules["pushDismissesApprovals"]]
+        if rules["pushDismissesApprovals"] is None and rules["previousPushDismissal"]:
+            push += " (a push dismissed an approval on this PR)"
         lines.append(f"{state['base']} rules: {approvals} approval{'' if approvals == 1 else 's'}"
                      + (", code owners" if rules["codeOwners"] else "")
-                     + (", a push dismisses approvals" if rules["pushDismissesApprovals"] else ", approvals survive a push")
+                     + f", {push}"
                      + (", the last push needs its own approval" if rules["lastPushApproval"] else "")
                      + (", must be up to date" if rules["mustBeUpToDate"] else "")
-                     + ("" if rules["protectionReadable"] else ". Branch protection isn't readable without admin, so this is rulesets only"))
+                     + ("" if rules["protectionReadable"] else ". Branch protection is only partially visible")
+                     + ("" if rules["rulesetsReadable"] else ". Rulesets are unreadable"))
     return "\n".join(lines)
 
 
