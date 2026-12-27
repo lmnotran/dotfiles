@@ -201,9 +201,10 @@ generate_gpg_key() {
 
     info "Setting up $label GPG key..."
 
-    # Reuse an existing secret key for this identity if one is already present
+    # Reuse an existing secret key for this identity if one is already present.
+    # gpg fails when there's none, which would end the script here.
     local existing
-    existing=$(gpg --list-secret-keys --keyid-format LONG --with-colons "$email" 2>/dev/null \
+    existing=$({ gpg --list-secret-keys --keyid-format LONG --with-colons "$email" 2>/dev/null || true; } \
         | awk -F: '/^sec:/ {print $5; exit}')
 
     if [[ -n "$existing" ]]; then
