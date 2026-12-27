@@ -43,6 +43,7 @@ Setup clones these tools if they aren't installed:
 | File | Description |
 |------|-------------|
 | `~/.zshrc` | Zsh config (templated per-machine) |
+| `~/.zshenv` | Bash-like globs and word splitting for commands Claude Code runs |
 | `~/.zsh_plugins.txt` | Antidote plugin list |
 | `~/.config/zsh/` | Aliases, git overrides |
 | `~/.config/nvim/` | Neovim config |

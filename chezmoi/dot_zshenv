@@ -1,0 +1,10 @@
+# vim: set ft=zsh:
+# Managed by chezmoi
+# Runs for every zsh, scripts included, so keep it tiny.
+
+# Claude Code runs its commands with `zsh -c` but writes them for bash. Do as
+# bash does: pass on a glob that matches nothing, and split unquoted variables.
+# Scripts it runs aren't `zsh -c`, so they keep zsh's own rules.
+if [[ -n $CLAUDECODE && -n $ZSH_EXECUTION_STRING ]]; then
+  setopt no_nomatch sh_word_split
+fi

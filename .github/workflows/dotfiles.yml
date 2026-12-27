@@ -89,6 +89,7 @@ jobs:
       - name: Verify dotfiles were applied
         run: |
           files=(
+            ~/.zshenv
             ~/.zshrc
             ~/.gitconfig
             ~/.zsh_plugins.txt
@@ -158,6 +159,15 @@ jobs:
         run: |
           # Check zshrc syntax by parsing without executing
           zsh -n ~/.zshrc && echo "✓ ~/.zshrc syntax OK"
+
+      - name: Test that only Claude Code's own commands get bash's rules
+        run: |
+          count='v="a b"; set -- $v /nope/*.x; echo $#'
+          echo "$count" > "$RUNNER_TEMP/script.zsh"
+          [[ $(CLAUDECODE=1 zsh -c "$count") == 3 ]]
+          # zsh's own rules stop at a glob that matches nothing, printing no count.
+          [[ -z $(env -u CLAUDECODE zsh -c "$count" 2>/dev/null) ]]
+          [[ -z $(CLAUDECODE=1 zsh "$RUNNER_TEMP/script.zsh" 2>/dev/null) ]]
 
       - name: Test zsh interactive startup
         shell: zsh {0}
