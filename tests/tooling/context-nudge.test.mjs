@@ -11,7 +11,7 @@ const start = async (messages, session = {}) => {
   const state = { messages, sent: [], store: new Map(), prompt: undefined }
   await plugin.setup({
     session: {
-      hook: async (name, callback) => { state[name] = () => callback({ sessionID: "ses_test" }) },
+      hook: async (name, callback) => { state[name] = (delivery = "steer") => callback({ sessionID: "ses_test", delivery }) },
       get: async () => session,
       context: async () => state.messages,
       synthetic: async (message) => { state.sent.push(message) },
@@ -50,10 +50,21 @@ test("uses the latest answer that has tokens", async () => {
   assert.match(state.sent[0].description, /250k/)
 })
 
-test("skips subagent sessions", async () => {
-  const state = await start([answer(500000)], { parentID: "ses_parent" })
-  await state.prompt()
+test("leaves a queued prompt alone, and warns on the next one", async () => {
+  const state = await start([answer(200000)])
+  await state.prompt("queue")
   assert.deepEqual(state.sent, [])
+  await state.prompt()
+  assert.equal(state.sent.length, 1)
+})
+
+test("skips subagent sessions and staged reverts, without using up the tier", async () => {
+  for (const session of [{ parentID: "ses_parent" }, { revert: { messageID: "msg_test" } }]) {
+    const state = await start([answer(500000)], session)
+    await state.prompt()
+    assert.deepEqual(state.sent, [])
+    assert.equal(state.store.size, 0)
+  }
 })
 
 test("reads its settings, and falls back when they're invalid", async () => {
@@ -62,10 +73,12 @@ test("reads its settings, and falls back when they're invalid", async () => {
   const state = await start([answer(1000)])
   await state.prompt()
   assert.equal(state.sent.length, 1)
-  process.env.CLAUDE_CONTEXT_NUDGE_THRESHOLD = "lots"
-  const other = await start([answer(199999)])
-  await other.prompt()
-  assert.deepEqual(other.sent, [])
+  for (const invalid of ["lots", "200k", "1e5", "-1", ""]) {
+    process.env.CLAUDE_CONTEXT_NUDGE_THRESHOLD = invalid
+    const other = await start([answer(199999)])
+    await other.prompt()
+    assert.deepEqual(other.sent, [], invalid)
+  }
 })
 
 test("adds no hook when disabled", async () => {

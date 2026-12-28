@@ -169,7 +169,14 @@ Run the CLI helper tests without GitHub or Jira credentials:
 uv run --with-requirements requirements-tooling-test.txt python -m pytest tests/tooling --disable-socket --strict-markers
 ```
 
-The suite tests helpers in [`chezmoi/dot_local/bin/`](chezmoi/dot_local/bin/).
+Run the OpenCode plugin tests with Node 24 or newer:
+
+```bash
+node --test tests/tooling/*.test.mjs
+```
+
+The suites test helpers in [`chezmoi/dot_local/bin/`](chezmoi/dot_local/bin/) and the
+context warning in [`opencode/plugins/`](chezmoi/private_dot_config/opencode/plugins/).
 Tests use fake command responses or temporary directories. They don't push
 commits, edit live issues, install dotfiles, or launch agents.
 
@@ -179,7 +186,7 @@ Type-check the Python helpers with
 
 | Workflow | Checks |
 |----------|--------|
-| **Tooling tests** | Helper tests on Python 3.11 and 3.13, plus mypy type checks. Uploads JUnit results. |
+| **Tooling tests** | Helper tests on Python 3.11 and 3.13, mypy type checks, and OpenCode plugin tests on Node 24. Uploads JUnit results. |
 | **Dotfiles CI** | Shell scripts, chezmoi apply, Zsh, Neovim, tmux, and the dependency installer's dry run. |
 | **Public check** | Tracked files and new commits against the private deny list. Prints only where a match is. |
 

@@ -11,11 +11,12 @@
 //   CLAUDE_CONTEXT_NUDGE_DISABLE    set to any value to disable
 
 const setting = (name, fallback) => {
-  const value = Number.parseInt(process.env[name] ?? "", 10)
-  return value > 0 ? value : fallback
+  const value = process.env[name] ?? ""
+  // Whole numbers only: parseInt would read 200k as 200.
+  return /^\d+$/.test(value) && Number(value) > 0 ? Number(value) : fallback
 }
 
-// What the latest answer was sent, which is about what the next one re-sends.
+// The tokens sent for the latest answer. The next turn re-sends about as many.
 const contextSize = (messages) => {
   for (const { type, tokens } of messages.toReversed()) {
     if (type !== "assistant" || !tokens) continue
@@ -28,7 +29,9 @@ const contextSize = (messages) => {
 const nudge = async (ctx, sessionID) => {
   const threshold = setting("CLAUDE_CONTEXT_NUDGE_THRESHOLD", 200000)
   const step = setting("CLAUDE_CONTEXT_NUDGE_STEP", 100000)
-  if ((await ctx.session.get({ sessionID })).parentID) return
+  const { parentID, revert } = await ctx.session.get({ sessionID })
+  // A notice sent while a revert is staged is dropped with the reverted messages.
+  if (parentID || revert) return
 
   const size = contextSize(await ctx.session.context({ sessionID }))
   if (size < threshold) return
@@ -51,6 +54,8 @@ export default {
   async setup(ctx) {
     if (process.env.CLAUDE_CONTEXT_NUDGE_DISABLE) return
     await ctx.session.hook("prompt", async (event) => {
+      // Behind a queued prompt, the notice would get a model call of its own. The next unqueued one warns.
+      if (event.delivery === "queue") return
       // An error in a prompt hook would stop the prompt from being sent.
       try {
         await nudge(ctx, event.sessionID)
