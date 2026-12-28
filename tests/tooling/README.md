@@ -6,6 +6,12 @@ Run the helper tests from the dotfiles root:
 uv run --with-requirements requirements-tooling-test.txt python -m pytest tests/tooling --disable-socket --strict-markers
 ```
 
+Run the OpenCode plugin tests with Node 24 or newer:
+
+```sh
+node --test tests/tooling/*.test.mjs
+```
+
 Type-check the Python helpers with `script/typecheck-helpers`. CI runs it in its
 own job.
 
@@ -60,6 +66,7 @@ agents, or edits a user's repo.
 | [`jira-sprint-add`](test_jira_sprint_add.py) | A closed sprint stopped before any change, calls of at most 50 keys, and the search that finds each issue in the sprint or names the ones it doesn't. Moved issues' current keys, dry runs, API failures, usage errors, and a missing site. |
 | [`jira-view`](test_jira_view.py) | ADF rendering, missing descriptions, raw output, and API errors. Markdown output that round-trips through md2adf, panels included, and the parts it names as lost. |
 | [`claude-context-nudge`](test_context_nudge.py) | Token totals, warning levels, saved state, invalid data, and disabled mode. Prompt wording isn't tested. |
+| [`context-nudge.js`](context-nudge.test.mjs), an OpenCode plugin | Token totals, one warning per level, subagent sessions, settings, disabled mode, and failed lookups that let the prompt through. |
 | [`gh-step-anchor`](test_step_anchor.py) | Log matching, physical line numbers, skipped steps, and timestamps. Archive fallbacks and invalid or ambiguous logs. Job lookup by name, text output, and retries on transient errors. `--show` lookups from a link back to its line, and links it can't resolve. |
 | [`sandbox`](test_sandbox.py) | Real CLI help, unknown commands, and errors outside a repo. |
 | [`openchamber-tailscale`](test_openchamber_tailscale.py) | Starts the native service on the detected Tailscale address without saving the environment, points Tailscale Serve's HTTPS proxy at it unless it already does, prints the `sudo` command when Serve refuses without a terminal, and refuses to stop an active service without terminal confirmation. |
