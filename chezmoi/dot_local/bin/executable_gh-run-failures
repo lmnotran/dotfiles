@@ -37,6 +37,11 @@ FAILED: Final = frozenset({"failure", "timed_out", "startup_failure"})
 POLL_SECONDS: Final = 15
 STAMPED: Final = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?(.*)")
 ANSI_ESCAPE: Final = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# Whatever ANSI_ESCAPE leaves of an escape sequence is harmless text without these characters.
+CONTROL: Final = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
+# Newer gh versions refuse to print a response with escape sequences, like a colored log, unless
+# given this option. Older ones don't have it, so it's only passed when gh's error names it.
+ALLOW_ESCAPES: Final = "--allow-escape-sequences"
 WORKSPACE: Final = re.compile(r"(?:/__w|/home/runner/work)/[^/\s]+/[^/\s]+/")
 PYTEST_RESULT: Final = re.compile(r"^=+ (.*\b(?:failed|errors?)\b.* in [0-9.]+s.*?) =+$")
 PROBLEM: Final = re.compile(
@@ -67,6 +72,8 @@ class Target:
 def gh_once(*args: str) -> str:
     result = subprocess.run(["gh", "api", *args], capture_output=True, text=True, timeout=120, check=False)
     if result.returncode != 0:
+        if ALLOW_ESCAPES in result.stderr and ALLOW_ESCAPES not in args:
+            return gh_once(*args, ALLOW_ESCAPES)
         raise ApiError(result.stderr.strip() or f"`gh api {' '.join(args)}` exited {result.returncode}")
     return result.stdout
 
@@ -107,7 +114,7 @@ def fetch_jobs(target: Target, attempt: int | None) -> list[dict[str, Any]]:
 
 
 def clean(line: str) -> str:
-    line = ANSI_ESCAPE.sub("", line.lstrip("\ufeff")).rstrip()
+    line = CONTROL.sub("", ANSI_ESCAPE.sub("", line.lstrip("\ufeff"))).rstrip()
     stamped = STAMPED.match(line)
     text = stamped[1] if stamped else line
     text = WORKSPACE.sub("", text)
