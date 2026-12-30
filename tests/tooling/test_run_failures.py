@@ -190,6 +190,27 @@ def test_gh_retries_a_transient_error(failures: ModuleType, monkeypatch: pytest.
     assert "retrying in 2s after: gh: Server Error (HTTP 502)" in capsys.readouterr().err
 
 
+def test_gh_allows_escape_sequences_only_when_gh_asks(failures: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Given
+    refusal = "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway\n"
+    run = Mock(side_effect=[subprocess.CompletedProcess([], 1, "", refusal), subprocess.CompletedProcess([], 0, "\x1b[31mlog", "")])
+    monkeypatch.setattr(subprocess, "run", run)
+    # When
+    log = failures.gh("repos/owner/repo/actions/jobs/7/logs")
+    # Then
+    assert log == "\x1b[31mlog"
+    assert [call.args[0] for call in run.call_args_list] == [
+        ["gh", "api", "repos/owner/repo/actions/jobs/7/logs"],
+        ["gh", "api", "repos/owner/repo/actions/jobs/7/logs", "--allow-escape-sequences"]]
+
+
+def test_failure_lines_drop_control_characters(failures: ModuleType) -> None:
+    # Given: a window title, an 8-bit color code, and a sequence split by another
+    log = "2026-01-01T00:00:00Z ##[error]\x1b]0;title\x07bad\x9b31m\x1b\x1b[0m[2J\n"
+    # When / Then
+    assert failures.failure_lines(log, 8) == ["##[error]]0;titlebad31m[2J"]
+
+
 def test_gh_gives_up_after_the_retries(failures: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     # Given
     run = Mock(return_value=subprocess.CompletedProcess([], 1, "", "gh: Bad Gateway (HTTP 502)\n"))

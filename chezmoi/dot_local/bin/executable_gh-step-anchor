@@ -44,6 +44,11 @@ from zipfile import BadZipFile, ZipFile
 
 STAMPED_LINE: Final = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z ?(.*)")
 ANSI_ESCAPE: Final = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# Whatever ANSI_ESCAPE leaves of an escape sequence is harmless text without these characters.
+CONTROL: Final = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
+# Newer gh versions refuse to print a response with escape sequences, like a colored log, unless
+# given this option. Older ones don't have it, so it's only passed when gh's error names it.
+ALLOW_ESCAPES: Final = "--allow-escape-sequences"
 RUNNER_STEPS: Final = frozenset({"Complete job", "Initialize containers", "Stop containers"})
 PREPARE_ACTIONS: Final = "Prepare all required actions"
 # What the runner prints between PREPARE_ACTIONS and the Run line of a step that runs a
@@ -90,11 +95,13 @@ class Step:
     completed: str
 
 
-def gh_once(endpoint: str) -> bytes:
-    result = subprocess.run(["gh", "api", endpoint], capture_output=True, timeout=120, check=False)
+def gh_once(*args: str) -> bytes:
+    result = subprocess.run(["gh", "api", *args], capture_output=True, timeout=120, check=False)
     if result.returncode != 0:
         message = result.stderr.decode("utf-8", "replace").strip()
-        raise ApiError(message or f"`gh api {endpoint}` exited {result.returncode}")
+        if ALLOW_ESCAPES in message and ALLOW_ESCAPES not in args:
+            return gh_once(*args, ALLOW_ESCAPES)
+        raise ApiError(message or f"`gh api {' '.join(args)}` exited {result.returncode}")
     return result.stdout
 
 
@@ -166,6 +173,11 @@ def find_job(repo: str, run_id: str, name: re.Pattern[str]) -> str:
     raise AnchorError(f"{len(found)} jobs in run {run_id} match {name.pattern!r}, narrow the pattern: {names}")
 
 
+def plain_text(line: str) -> str:
+    """The log line without escape sequences or other control characters. Logs are untrusted."""
+    return CONTROL.sub("", ANSI_ESCAPE.sub("", line))
+
+
 def shown_text(line: str) -> str:
     """The log line without GitHub's timestamp, for --text output."""
     stamped = STAMPED_LINE.match(line)
@@ -185,7 +197,7 @@ def line_matches(pattern: re.Pattern[str], line: str) -> bool:
     ANSI color codes are removed first: tools like pytest color parts of a line, so
     "43 passed, 262 deselected" has escape codes between its words in the raw log.
     """
-    plain = ANSI_ESCAPE.sub("", line)
+    plain = plain_text(line)
     if pattern.search(plain):
         return True
     stamped = STAMPED_LINE.match(plain)
@@ -350,7 +362,7 @@ def show_lines(links: list[str], repo: str | None) -> tuple[list[dict[str, Any]]
                 raise AnchorError(f"can't tell which log lines belong to step {step}; refusing to guess")
             if line > len(logs[step]):
                 raise AnchorError(f"step {step}'s log has {len(logs[step])} lines, so line {line} doesn't exist")
-            shown.append({"step": step, "line": line, "text": ANSI_ESCAPE.sub("", logs[step][line - 1]), "url": link})
+            shown.append({"step": step, "line": line, "text": plain_text(logs[step][line - 1]), "url": link})
         except (AnchorError, ApiError, BadZipFile, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError,
                 ValueError, subprocess.TimeoutExpired, OSError) as error:
             errors.append(f"{link}: {error}")
@@ -442,7 +454,7 @@ def main() -> None:
                 if line_number - 1 in headers:
                     header_matches += 1
                     continue
-                matches.append({"step": number, "line": line_number, "text": ANSI_ESCAPE.sub("", line),
+                matches.append({"step": number, "line": line_number, "text": plain_text(line),
                                 "url": f"{job.url.split('#')[0]}#step:{number}:{line_number}"})
                 if not args.all:
                     break

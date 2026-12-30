@@ -552,6 +552,45 @@ def test_gh_does_not_retry_a_missing_archive(anchor: ModuleType, monkeypatch: py
     sleep.assert_not_called()
 
 
+def test_gh_allows_escape_sequences_only_when_gh_asks(anchor: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Given
+    refusal = b"the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway\n"
+    run = Mock(side_effect=[subprocess.CompletedProcess([], 1, b"", refusal), subprocess.CompletedProcess([], 0, b"\x1b[32mok", b"")])
+    monkeypatch.setattr(subprocess, "run", run)
+    # When
+    payload = anchor.gh("repos/owner/repo/x")
+    # Then
+    assert payload == b"\x1b[32mok"
+    assert [call.args[0] for call in run.call_args_list] == [
+        ["gh", "api", "repos/owner/repo/x"], ["gh", "api", "repos/owner/repo/x", "--allow-escape-sequences"]]
+
+
+# A window title, a hyperlink, an 8-bit color code, a carriage return, and a sequence split by another.
+HOSTILE: Final = ("2026-01-01T00:00:00Z \x1b]0;title\x07TARGET\x1b]8;;https://evil.example\x1b\\link\x1b]8;;\x1b\\"
+                  "\x9b31m\rhttps://evil.example\x1b\x1b[0m[2J\tend\n")
+
+
+@pytest.mark.parametrize("arguments", [
+    [URL, "TARGET", "--text"], [URL, "TARGET", "--json"], ["--show", URL + "#step:1:1"], ["--json", "--show", URL + "#step:1:1"],
+])
+def test_control_characters_never_reach_the_output(anchor: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], arguments: list[str]) -> None:
+    # Given
+    serve_step(anchor, monkeypatch, HOSTILE)
+    monkeypatch.setattr(sys, "argv", ["gh-step-anchor", *arguments])
+    # When
+    anchor.main()
+    # Then
+    output = capsys.readouterr().out
+    if "--json" in arguments:
+        found = json.loads(output)[0]
+        assert found["url"] == URL + "#step:1:1"
+        output = found["text"]
+    else:
+        assert output.startswith(URL + "#step:1:1  ]0;titleTARGET")
+        assert output.count("\n") == 1
+    assert not re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", output)
+
+
 def test_show_prints_the_line_each_link_lands_on(anchor: ModuleType, logs: Mock, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     # Given
     monkeypatch.setattr(sys, "argv", ["gh-step-anchor", "--show", URL + "#step:1:2", URL + "?check_suite_focus=true#step:3:6"])
