@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Delete the old picture copies Claude Code keeps next to its session logs.
+
+set -euo pipefail
+
+usage()
+{
+    cat <<EOF
+Usage: $(basename "$0") [--dry-run]
+
+Deletes pictures older than 2 days from the tool-results folder of every
+Claude Code session (~/.claude/projects/<project>/<session>/tool-results).
+Session logs and every other file stay. The logs hold their own copy of each
+picture, so a resumed session still sees it.
+
+Claude Code's own cleanup deletes the logs too, after 30 days, and skips
+sessions that run through OpenCode. Needs GNU find.
+
+Options:
+    --dry-run   List what would be deleted, delete nothing
+    -h, --help  Show this help
+EOF
+}
+
+# Print "size<TAB>path" for each picture older than 2 days (2880 minutes).
+# Extra arguments go to find.
+find_pictures()
+{
+    find "${HOME}/.claude/projects" -mindepth 4 -maxdepth 4 -type f \
+        -iregex '.*/tool-results/[^/]*\.\(png\|jpg\|jpeg\|gif\|webp\)' \
+        -mmin +2880 \
+        "$@" \
+        -printf '%s\t%p\n'
+}
+
+# Print the paths from find_pictures, then their total.
+summarize()
+{
+    local verb=$1
+    awk -F '\t' -v verb="${verb}" '
+        { print $2; count++; bytes += $1 }
+        END { printf "%s %d pictures, %.1f MB\n", verb, count, bytes / 1e6 }
+    '
+}
+
+main()
+{
+    case "$*" in
+        "")
+            find_pictures -delete | summarize "Deleted"
+            ;;
+        --dry-run)
+            find_pictures | summarize "Would delete"
+            ;;
+        -h | --help)
+            usage
+            ;;
+        *)
+            echo "Unknown arguments: $*" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+}
+
+main "$@"

@@ -1,0 +1,9 @@
+# The link in timers.target.wants turns this on at boot. To start it right away:
+# systemctl --user daemon-reload && systemctl --user start claude-picture-cleanup.timer
+[Unit]
+Description=Delete Claude Code's old picture copies every day
+
+[Timer]
+OnCalendar=daily
+# Run a missed day at the next boot.
+Persistent=true
