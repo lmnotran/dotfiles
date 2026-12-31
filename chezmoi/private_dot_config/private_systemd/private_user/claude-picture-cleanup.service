@@ -1,0 +1,6 @@
+[Unit]
+Description=Delete Claude Code's old picture copies
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/claude-picture-cleanup

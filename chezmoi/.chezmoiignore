@@ -10,9 +10,16 @@
 Library
 {{- end }}
 
-{{- /* OpenChamber's memory cap is sized for bao's 4 GB. */}}
-{{- if ne .chezmoi.hostname "bao" }}
+{{- /* OpenChamber's memory cap is sized for bao's 4 GB. The picture cleanup runs on the WSL PC. */}}
+{{- if not (has .chezmoi.hostname (list "bao" "DESKTOP-TG7NIG6")) }}
 .config/systemd
+{{- end }}
+{{- if ne .chezmoi.hostname "bao" }}
+.config/systemd/user/openchamber.service.d
+{{- end }}
+{{- if ne .chezmoi.hostname "DESKTOP-TG7NIG6" }}
+.config/systemd/user/claude-picture-cleanup.*
+.config/systemd/user/timers.target.wants
 {{- end }}
 
 {{- /* claude-config stows its own handoff and retro skills. Matt's copies from .chezmoiexternal.toml would replace its links. */}}
